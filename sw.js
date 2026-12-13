@@ -1,6 +1,6 @@
 // Service worker: deixa instalar como app e recebe os avisos (push) de pedido novo.
-// Ao publicar uma versão nova, aumente o número abaixo para os celulares baixarem os arquivos novos.
-const VERSAO = 'encomendas-v4';
+// Ao publicar uma versão nova, aumente o número abaixo E o ?v= no index.html para os celulares baixarem os arquivos novos.
+const VERSAO = 'encomendas-v5';
 const ARQUIVOS = ['./', 'index.html', 'css/app.css', 'js/config.js', 'js/app.js', 'manifest.json', 'icones/icone-192.png', 'icones/icone-512.png'];
 
 self.addEventListener('install', e => e.waitUntil(caches.open(VERSAO).then(c => c.addAll(ARQUIVOS)).then(() => self.skipWaiting())));
@@ -12,8 +12,9 @@ self.addEventListener('fetch', e => {
   const url = new URL(e.request.url);
   if (e.request.method !== 'GET' || url.origin !== self.location.origin) return;
   e.respondWith(
-    fetch(e.request).then(r => { if (r.ok) { const copia = r.clone(); caches.open(VERSAO).then(c => c.put(e.request, copia)); } return r; })
-      .catch(() => caches.match(e.request).then(r => r || caches.match('index.html'))));
+    // "no-cache": sempre confere no site se tem arquivo novo (não usa cópia velha guardada pelo navegador)
+    fetch(url.href, { cache: 'no-cache', credentials: 'same-origin' }).then(r => { if (r.ok) { const copia = r.clone(); caches.open(VERSAO).then(c => c.put(e.request, copia)); } return r; })
+      .catch(() => caches.match(e.request, { ignoreSearch: true }).then(r => r || caches.match('index.html'))));
 });
 
 // Aviso vindo do servidor (função notificar-pedido no Supabase).
