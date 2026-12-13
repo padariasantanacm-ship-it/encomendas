@@ -54,3 +54,8 @@ from (values
   ('Bolos', 'Bolo de cenoura', null, 15.00, 'unidade', 7)
 ) as v(aba, nome, detalhe, preco, unidade, ordem)
 where not exists (select 1 from public.produtos);
+
+-- grupos dentro da aba (ex.: Salgados → "Mini salgados")
+alter table public.produtos add column if not exists grupo text;
+update public.produtos set grupo = 'Mini salgados'
+where grupo is null and unidade = 'cento' and categoria_id = (select id from public.categorias where nome = 'Salgados' limit 1);

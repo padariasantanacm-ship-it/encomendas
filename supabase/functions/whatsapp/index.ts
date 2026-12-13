@@ -208,7 +208,9 @@ function listaProdutos(cats: any[], prods: any[]) {
   const blocos = cats.map((c) => {
     const ps = prods.filter((p) => p.categoria_id === c.id);
     if (!ps.length) return "";
-    return `${c.nome.toUpperCase()}\n` + ps.map((p) => `• ${p.nome}${p.detalhe ? ` (${p.detalhe})` : ""} — ${p.preco != null ? `${real(p.preco)} / ${p.unidade}` : "preço: confirmar com a equipe"}${p.disponivel ? "" : " — ACABOU HOJE"}`).join("\n");
+    const grupos = [...new Set(ps.map((p) => p.grupo || ""))].sort((a, b) => (a ? 1 : 0) - (b ? 1 : 0));
+    return grupos.map((g) => `${c.nome.toUpperCase()}${g ? ` — ${g.toUpperCase()}` : ""}\n` + ps.filter((p) => (p.grupo || "") === g)
+      .map((p) => `• ${p.nome}${p.detalhe ? ` (${p.detalhe})` : ""} — ${p.preco != null ? `${real(p.preco)} / ${p.unidade}` : "preço: confirmar com a equipe"}${p.disponivel ? "" : " — ACABOU HOJE"}`).join("\n")).join("\n\n");
   }).filter(Boolean);
   return blocos.join("\n\n") || "(nenhum produto cadastrado ainda)";
 }
@@ -223,7 +225,7 @@ async function responder(tel: string, nomeContato: string, imagem: { data: strin
     sb.from("atendente_config").select("*").eq("id", 1).single(),
     sb.from("categorias").select("id, nome, emoji").eq("ativa", true).order("ordem"),
     sb.from("wa_conversas").select("*").eq("telefone", tel).maybeSingle(),
-    sb.from("produtos").select("categoria_id, nome, detalhe, preco, unidade, disponivel").order("ordem").order("id"),
+    sb.from("produtos").select("categoria_id, grupo, nome, detalhe, preco, unidade, disponivel").order("ordem").order("id"),
   ]);
   if (!cfg?.ligado) return;
   if (conversa?.pausado_ate && new Date(conversa.pausado_ate) > new Date()) return;

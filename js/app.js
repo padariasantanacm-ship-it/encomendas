@@ -133,7 +133,7 @@ const db = NUVEM ? dbNuvem : dbLocal;
 // ---------------- estado ----------------
 const E = {
   todasCats: [], cats: [], pedidos: [], produtos: [], offline: false,
-  tela: local('tela') || 'pedidos', aba: local('aba') ?? 'todos', filtro: 'afazer', pAba: local('paba'),
+  tela: local('tela') || 'pedidos', aba: local('aba') ?? 'todos', filtro: 'afazer', pAba: local('paba'), pGrupo: '',
   form: null, conhecidos: null, meus: new Set(), modalPedido: null,
 };
 const catPorId = id => E.todasCats.find(c => c.id === id) || { nome: 'Sem aba', emoji: '❔' };
@@ -237,16 +237,33 @@ function desenhar() {
 
 // ----- Produtos (o que a padaria vende, com preço e "tem / acabou") -----
 const UNIDADES = ['unidade', 'cento', 'pacote', 'kg', 'dúzia', 'fatia', 'litro'];
+// grupo dentro da aba (ex.: Salgados → "Mini salgados"); vazio = grupo principal, com o nome da própria aba
+const grupoDe = p => p.grupo || '';
+function gruposDaAba(catId) {
+  const g = new Set(E.produtos.filter(p => p.categoria_id === catId && p.grupo).map(p => p.grupo));
+  return g.size ? ['', ...[...g].sort((a, b) => a.localeCompare(b, 'pt'))] : [];
+}
+function produtosVisiveis() {
+  const grupos = gruposDaAba(E.pAba);
+  if (grupos.length && !grupos.includes(E.pGrupo)) E.pGrupo = '';
+  return E.produtos.filter(p => p.categoria_id === E.pAba && (!grupos.length || grupoDe(p) === E.pGrupo))
+    .sort((a, b) => a.ordem - b.ordem || a.id - b.id);
+}
 function telaProdutos(c) {
   if (!E.cats.some(x => x.id === E.pAba)) E.pAba = E.cats[0]?.id ?? null;
   const aba = E.pAba;
-  const lista = E.produtos.filter(p => p.categoria_id === aba).sort((a, b) => a.ordem - b.ordem || a.id - b.id);
+  const lista = produtosVisiveis();
+  const daAba = E.produtos.filter(p => p.categoria_id === aba), grupos = gruposDaAba(aba);
   const acabou = lista.filter(p => !p.disponivel).length;
   c.innerHTML = `
     <div class="abas">
       ${E.cats.map(a => { const n = E.produtos.filter(p => p.categoria_id === a.id && !p.disponivel).length; return `<button class="aba ${aba === a.id ? 'ativa' : ''}" data-acao="p-aba" data-aba="${a.id}" style="--cor:${corCat(a.id)}">${a.emoji} ${esc(a.nome)}${n ? `<span class="cont" title="acabaram">${n}</span>` : ''}</button>`; }).join('')}
       <button class="aba mais" data-acao="nova-aba">＋ Nova aba</button>
     </div>
+    ${grupos.length ? `<div class="seg p-grupos">${grupos.map(g => {
+      const n = daAba.filter(p => grupoDe(p) === g).length, sem = daAba.filter(p => grupoDe(p) === g && !p.disponivel).length;
+      return `<button class="${g === E.pGrupo ? 'sel' : ''}" data-acao="p-grupo" data-g="${esc(g)}">${esc(g || catPorId(aba).nome)} <small>(${n})</small>${sem ? ` <span class="cont">${sem}</span>` : ''}</button>`;
+    }).join('')}</div>` : ''}
     <div class="p-resumo">
       <span>${lista.length} produto${lista.length === 1 ? '' : 's'}${acabou ? ` · <b class="txt-vermelho">${acabou} ${acabou === 1 ? 'acabou' : 'acabaram'}</b>` : ''}</span>
       ${acabou ? '<button class="bt claro mini" data-acao="p-tudo-tem">✅ Tudo tem de novo</button>' : ''}
@@ -264,7 +281,7 @@ function telaProdutos(c) {
           <button class="nao ${p.disponivel ? '' : 'sel'}" data-acao="p-tem" data-id="${p.id}" data-v="0">❌ Acabou</button>
         </div>
         <button class="p-edit" data-acao="p-editar" data-id="${p.id}" title="Editar">✏️</button>
-      </div>`).join('') || '<p class="vazio">Nenhum produto nesta aba ainda.</p>'}
+      </div>`).join('') || `<p class="vazio">Nenhum produto ${grupos.length ? `em "${esc(E.pGrupo || catPorId(aba).nome)}"` : 'nesta aba'} ainda.</p>`}
       ${aba != null ? '<button class="bt claro largo" data-acao="p-novo">＋ Novo produto</button>' : ''}
     </div>`;
 }
@@ -275,6 +292,9 @@ function modalProduto(p) {
     <form id="form-prod" class="form" style="padding:0 0 8px">
       <label>Nome<input name="nome" value="${esc(p?.nome || '')}" placeholder="Ex.: Coca-Cola 2 litros" maxlength="60"></label>
       <label>Detalhe (opcional)<input name="detalhe" value="${esc(p?.detalhe || '')}" placeholder="Ex.: sabores, recheio, tamanho" maxlength="140"></label>
+      <label>Grupo dentro da aba (opcional)<input name="grupo" list="p-grupos-lista" value="${esc(p ? (p.grupo || '') : E.pGrupo || '')}" placeholder="Ex.: Mini salgados" maxlength="40"></label>
+      <datalist id="p-grupos-lista">${[...new Set(E.produtos.filter(x => x.grupo).map(x => x.grupo))].map(g => `<option value="${esc(g)}">`).join('')}</datalist>
+      <p class="miudo">Deixe vazio para ficar no grupo principal da aba.</p>
       <label>Preço (R$)<input name="preco" inputmode="decimal" value="${p?.preco != null ? Number(p.preco).toFixed(2).replace('.', ',') : ''}" placeholder="Ex.: 7,50"></label>
       <p class="miudo">Vendido por:</p>
       <div class="chips" id="p-un">${UNIDADES.map(u => `<button type="button" class="chip ${u === un ? 'sel' : ''}" data-un="${u}">${u}</button>`).join('')}</div>
@@ -292,11 +312,13 @@ function modalProduto(p) {
     const nome = f.nome.value.trim(); if (!nome) return toast('Escreva o nome do produto.', 'erro');
     const preco = f.preco.value.trim() ? numero(f.preco.value) : null;
     if (f.preco.value.trim() && preco == null) return toast('Preço inválido. Ex.: 7,50', 'erro');
-    const dados = { nome, detalhe: f.detalhe.value.trim() || null, preco, unidade: un, categoria_id: cat };
+    let grupo = f.grupo.value.trim();
+    if (!grupo || grupo.toLowerCase() === catPorId(cat).nome.toLowerCase()) grupo = null;
+    const dados = { nome, detalhe: f.detalhe.value.trim() || null, preco, unidade: un, categoria_id: cat, grupo };
     if (!p) dados.ordem = E.produtos.filter(x => x.categoria_id === cat).length + 1;
     try {
       await db.salvarProduto(p ? { id: p.id, ...dados } : dados);
-      fecharModal(); await carregar(); E.pAba = cat; local('paba', cat); desenhar();
+      fecharModal(); await carregar(); E.pAba = cat; E.pGrupo = grupo || ''; local('paba', cat); desenhar();
       toast(p ? 'Produto atualizado ✅' : `"${nome}" adicionado ✅`, 'ok');
     } catch (er) { console.error(er); toast('Não consegui salvar o produto.', 'erro'); }
   };
@@ -710,7 +732,8 @@ async function acao(el) {
       await tentar(() => db.arquivarCategoria(id), 'Aba apagada'); break;
     }
     // produtos
-    case 'p-aba': E.pAba = Number(el.dataset.aba); local('paba', E.pAba); desenhar(); break;
+    case 'p-aba': E.pAba = Number(el.dataset.aba); E.pGrupo = ''; local('paba', E.pAba); desenhar(); break;
+    case 'p-grupo': E.pGrupo = el.dataset.g; desenhar(); break;
     case 'p-tem': {
       const p = E.produtos.find(x => x.id === id), v = el.dataset.v === '1';
       if (!p || p.disponivel === v) break;
@@ -720,7 +743,7 @@ async function acao(el) {
       break;
     }
     case 'p-tudo-tem': {
-      const ids = E.produtos.filter(p => p.categoria_id === E.pAba && !p.disponivel).map(p => p.id);
+      const ids = produtosVisiveis().filter(p => !p.disponivel).map(p => p.id);
       if (ids.length) await tentar(() => db.disponibilidade(ids, true), 'Tudo disponível de novo ✅');
       break;
     }

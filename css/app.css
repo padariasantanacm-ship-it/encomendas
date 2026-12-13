@@ -162,3 +162,7 @@ main { padding: 0 0 calc(84px + env(safe-area-inset-bottom)); max-width: 760px; 
 .p-tem button.nao.sel { background: var(--vermelho); border-color: var(--vermelho); color: #fff; }
 .p-tem button:not(.sel) { opacity: .75; }
 .p-edit { flex: none; border: 1px solid var(--borda); background: #fff; border-radius: 10px; width: 38px; height: 38px; cursor: pointer; }
+.seg.p-grupos { margin: 4px 12px 0; background: #fff; }
+.seg.p-grupos button { padding: 10px 6px; font-size: 15px; }
+.seg.p-grupos small { font-weight: 500; opacity: .8; }
+.seg.p-grupos .cont { background: var(--vermelho); color: #fff; border-radius: 999px; font-size: 11px; padding: 1px 6px; }
