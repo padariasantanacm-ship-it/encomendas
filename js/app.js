@@ -5,7 +5,7 @@
 const CFG = window.PADARIA_CONFIG || {};
 const NUVEM = !!(CFG.SUPABASE_URL && CFG.SUPABASE_ANON_KEY && window.supabase);
 const sb = NUVEM ? window.supabase.createClient(CFG.SUPABASE_URL, CFG.SUPABASE_ANON_KEY) : null;
-const VERSAO = '1.2';
+const VERSAO = '1.1';
 
 // ---------------- utilidades ----------------
 const $ = (s, el = document) => el.querySelector(s);
@@ -477,7 +477,6 @@ function telaAjustes(c) {
     <section class="bloco">
       <h3>📱 Este celular</h3>
       ${NUVEM ? `<button class="bt claro largo vermelho" data-acao="sair">Sair da conta</button>` : '<p class="aviso">Modo de teste: os pedidos ficam só neste navegador. Para usar de verdade entre dois celulares, ligue o Supabase em <code>js/config.js</code>.</p>'}
-      <p class="miudo">Para instalar como app: Android → menu ⋮ → "Instalar app" ou "Adicionar à tela inicial". iPhone → Safari → Compartilhar → "Adicionar à Tela de Início".</p>
       <p class="miudo">Versão ${VERSAO}</p>
     </section>`;
   blocoAtendente();
