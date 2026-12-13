@@ -171,7 +171,7 @@ async function executar(nome: string, entrada: any, tel: string, nomeContato: st
 }
 
 // ---------------- instruções do atendente ----------------
-function instrucoes(cfg: any, cats: any[]) {
+function instrucoes(cfg: any, cats: any[], prods: any[]) {
   return `Você é a atendente virtual de uma padaria, conversando com clientes pelo WhatsApp da padaria.
 
 COMO FALAR
@@ -195,8 +195,22 @@ ENCOMENDAS
 ABAS DO SISTEMA (categoria_id = nome)
 ${cats.map((c) => `${c.id} = ${c.nome}`).join("\n")}
 
+PRODUTOS E PREÇOS (lista do sistema, atualizada pela equipe; vale mais que qualquer preço escrito nas informações abaixo)
+${listaProdutos(cats, prods)}
+- Produto marcado "ACABOU HOJE": avise que acabou por hoje e sugira outro parecido. Para encomenda de outro dia, pode aceitar normalmente.
+
 INFORMAÇÕES DA PADARIA (escritas pela equipe)
 ${cfg.informacoes?.trim() || "(A equipe ainda não preencheu as informações. Para qualquer pergunta sobre produtos, preços ou prazos, diga que vai confirmar com a equipe e use chamar_atendente.)"}`;
+}
+
+function listaProdutos(cats: any[], prods: any[]) {
+  const real = (v: number) => "R$ " + Number(v).toFixed(2).replace(".", ",");
+  const blocos = cats.map((c) => {
+    const ps = prods.filter((p) => p.categoria_id === c.id);
+    if (!ps.length) return "";
+    return `${c.nome.toUpperCase()}\n` + ps.map((p) => `• ${p.nome}${p.detalhe ? ` (${p.detalhe})` : ""} — ${p.preco != null ? `${real(p.preco)} / ${p.unidade}` : "preço: confirmar com a equipe"}${p.disponivel ? "" : " — ACABOU HOJE"}`).join("\n");
+  }).filter(Boolean);
+  return blocos.join("\n\n") || "(nenhum produto cadastrado ainda)";
 }
 
 function agoraTexto() {
@@ -205,10 +219,11 @@ function agoraTexto() {
 
 // ---------------- conversa ----------------
 async function responder(tel: string, nomeContato: string, imagem: { data: string; tipo: string } | null) {
-  const [{ data: cfg }, { data: cats }, { data: conversa }] = await Promise.all([
+  const [{ data: cfg }, { data: cats }, { data: conversa }, { data: prods }] = await Promise.all([
     sb.from("atendente_config").select("*").eq("id", 1).single(),
     sb.from("categorias").select("id, nome, emoji").eq("ativa", true).order("ordem"),
     sb.from("wa_conversas").select("*").eq("telefone", tel).maybeSingle(),
+    sb.from("produtos").select("categoria_id, nome, detalhe, preco, unidade, disponivel").order("ordem").order("id"),
   ]);
   if (!cfg?.ligado) return;
   if (conversa?.pausado_ate && new Date(conversa.pausado_ate) > new Date()) return;
@@ -234,7 +249,7 @@ async function responder(tel: string, nomeContato: string, imagem: { data: strin
   blocos.push({ type: "text", text: ultima.content });
   ultima.content = blocos;
 
-  const sistema = instrucoes(cfg, cats ?? []);
+  const sistema = instrucoes(cfg, cats ?? [], prods ?? []);
   let resposta = "";
   for (let volta = 0; volta < 6; volta++) {
     const r: any = await (claude.beta.messages.create as any)({

@@ -70,6 +70,15 @@ const dbLocal = {
   async atendente() { return local('atendente') || { ligado: false, informacoes: '', horas_pausa: 4 }; },
   async salvarAtendente(c) { local('atendente', { ...(await this.atendente()), ...c }); },
   async pausadas() { return []; }, async reativar() { },
+  async produtos() { return this._ler().produtos || []; },
+  async salvarProduto(p) {
+    const d = this._ler(); d.produtos = d.produtos || []; d.seqProd = d.seqProd || 1;
+    if (p.id) Object.assign(d.produtos.find(x => x.id === p.id), p);
+    else d.produtos.push({ disponivel: true, ordem: d.produtos.length, ...p, id: d.seqProd++ });
+    this._gravar(d);
+  },
+  async apagarProduto(id) { const d = this._ler(); d.produtos = (d.produtos || []).filter(x => x.id !== id); this._gravar(d); },
+  async disponibilidade(ids, disponivel) { const d = this._ler(); (d.produtos || []).forEach(p => { if (ids.includes(p.id)) p.disponivel = disponivel; }); this._gravar(d); },
 };
 
 // ---------------- banco: nuvem (Supabase) ----------------
@@ -114,13 +123,17 @@ const dbNuvem = {
   async salvarAtendente(c) { ok(await sb.from('atendente_config').update({ ...c, updated_at: new Date().toISOString() }).eq('id', 1)); },
   async pausadas() { return ok(await sb.from('wa_conversas').select('*').gt('pausado_ate', new Date().toISOString()).order('atualizado', { ascending: false })); },
   async reativar(tel) { ok(await sb.from('wa_conversas').update({ pausado_ate: null, motivo_pausa: null }).eq('telefone', tel)); },
+  async produtos() { return ok(await sb.from('produtos').select('*').order('ordem').order('id')); },
+  async salvarProduto(p) { const { id, ...r } = p; ok(await (id ? sb.from('produtos').update(r).eq('id', id) : sb.from('produtos').insert(r))); },
+  async apagarProduto(id) { ok(await sb.from('produtos').delete().eq('id', id)); },
+  async disponibilidade(ids, disponivel) { ok(await sb.from('produtos').update({ disponivel }).in('id', ids)); },
 };
 const db = NUVEM ? dbNuvem : dbLocal;
 
 // ---------------- estado ----------------
 const E = {
-  todasCats: [], cats: [], pedidos: [], offline: false,
-  tela: local('tela') || 'pedidos', aba: local('aba') ?? 'todos', filtro: 'afazer',
+  todasCats: [], cats: [], pedidos: [], produtos: [], offline: false,
+  tela: local('tela') || 'pedidos', aba: local('aba') ?? 'todos', filtro: 'afazer', pAba: local('paba'),
   form: null, conhecidos: null, meus: new Set(), modalPedido: null,
 };
 const catPorId = id => E.todasCats.find(c => c.id === id) || { nome: 'Sem aba', emoji: '❔' };
@@ -128,8 +141,8 @@ const corCat = id => CORES[Math.max(0, E.todasCats.findIndex(c => c.id === id)) 
 
 async function carregar(primeira) {
   try {
-    const [cats, peds] = await Promise.all([db.categorias(), db.pedidos()]);
-    E.todasCats = cats;
+    const [cats, peds, prods] = await Promise.all([db.categorias(), db.pedidos(), db.produtos().catch(e => { console.warn('produtos', e); return E.produtos; })]);
+    E.todasCats = cats; E.produtos = prods;
     E.cats = cats.filter(c => c.ativa).sort((a, b) => a.ordem - b.ordem || a.id - b.id);
     peds.forEach(p => p.itens.sort((a, b) => a.id - b.id));
     E.pedidos = peds; E.offline = false;
@@ -145,7 +158,7 @@ function recarregarDepois() {
   clearTimeout(tempo);
   tempo = setTimeout(async () => {
     await carregar();
-    if (E.tela === 'pedidos') desenhar();
+    if (E.tela === 'pedidos' || E.tela === 'produtos') desenhar();
     if (E.modalPedido) abrirPedido(E.modalPedido, true);
   }, 300);
 }
@@ -215,10 +228,84 @@ function desenhar() {
     <nav class="rodape">
       <button data-tela="novo" class="${E.tela === 'novo' ? 'ativo' : ''}"><b>➕</b><span>Novo pedido</span></button>
       <button data-tela="pedidos" class="${E.tela === 'pedidos' ? 'ativo' : ''}"><b>📋</b><span>Pedidos</span></button>
+      <button data-tela="produtos" class="${E.tela === 'produtos' ? 'ativo' : ''}"><b>🧺</b><span>Produtos</span></button>
       <button data-tela="ajustes" class="${E.tela === 'ajustes' ? 'ativo' : ''}"><b>⚙️</b><span>Ajustes</span></button>
     </nav>`;
   const c = $('#conteudo');
-  if (E.tela === 'novo') telaForm(c); else if (E.tela === 'ajustes') telaAjustes(c); else telaPedidos(c);
+  if (E.tela === 'novo') telaForm(c); else if (E.tela === 'ajustes') telaAjustes(c); else if (E.tela === 'produtos') telaProdutos(c); else telaPedidos(c);
+}
+
+// ----- Produtos (o que a padaria vende, com preço e "tem / acabou") -----
+const UNIDADES = ['unidade', 'cento', 'pacote', 'kg', 'dúzia', 'fatia', 'litro'];
+function telaProdutos(c) {
+  if (!E.cats.some(x => x.id === E.pAba)) E.pAba = E.cats[0]?.id ?? null;
+  const aba = E.pAba;
+  const lista = E.produtos.filter(p => p.categoria_id === aba).sort((a, b) => a.ordem - b.ordem || a.id - b.id);
+  const acabou = lista.filter(p => !p.disponivel).length;
+  c.innerHTML = `
+    <div class="abas">
+      ${E.cats.map(a => { const n = E.produtos.filter(p => p.categoria_id === a.id && !p.disponivel).length; return `<button class="aba ${aba === a.id ? 'ativa' : ''}" data-acao="p-aba" data-aba="${a.id}" style="--cor:${corCat(a.id)}">${a.emoji} ${esc(a.nome)}${n ? `<span class="cont" title="acabaram">${n}</span>` : ''}</button>`; }).join('')}
+      <button class="aba mais" data-acao="nova-aba">＋ Nova aba</button>
+    </div>
+    <div class="p-resumo">
+      <span>${lista.length} produto${lista.length === 1 ? '' : 's'}${acabou ? ` · <b class="txt-vermelho">${acabou} ${acabou === 1 ? 'acabou' : 'acabaram'}</b>` : ''}</span>
+      ${acabou ? '<button class="bt claro mini" data-acao="p-tudo-tem">✅ Tudo tem de novo</button>' : ''}
+    </div>
+    <div class="prods">
+      ${lista.map(p => `
+      <div class="prod ${p.disponivel ? '' : 'acabou'}" style="--cor:${corCat(aba)}">
+        <div class="p-info">
+          <div class="p-nome">${esc(p.nome)}</div>
+          ${p.detalhe ? `<div class="p-det">${esc(p.detalhe)}</div>` : ''}
+          <div class="p-preco">${p.preco != null ? `${brl(p.preco)} <small>/ ${esc(p.unidade || 'unidade')}</small>` : '<small>sem preço</small>'}</div>
+        </div>
+        <div class="p-tem">
+          <button class="sim ${p.disponivel ? 'sel' : ''}" data-acao="p-tem" data-id="${p.id}" data-v="1">✅ Tem</button>
+          <button class="nao ${p.disponivel ? '' : 'sel'}" data-acao="p-tem" data-id="${p.id}" data-v="0">❌ Acabou</button>
+        </div>
+        <button class="p-edit" data-acao="p-editar" data-id="${p.id}" title="Editar">✏️</button>
+      </div>`).join('') || '<p class="vazio">Nenhum produto nesta aba ainda.</p>'}
+      ${aba != null ? '<button class="bt claro largo" data-acao="p-novo">＋ Novo produto</button>' : ''}
+    </div>`;
+}
+function modalProduto(p) {
+  let un = p?.unidade || 'unidade', cat = p?.categoria_id ?? E.pAba;
+  abrirModal(`
+    <div class="m-topo"><h2>${p ? 'Editar produto' : 'Novo produto'}</h2><button class="x" data-fechar>✕</button></div>
+    <form id="form-prod" class="form" style="padding:0 0 8px">
+      <label>Nome<input name="nome" value="${esc(p?.nome || '')}" placeholder="Ex.: Coca-Cola 2 litros" maxlength="60"></label>
+      <label>Detalhe (opcional)<input name="detalhe" value="${esc(p?.detalhe || '')}" placeholder="Ex.: sabores, recheio, tamanho" maxlength="140"></label>
+      <label>Preço (R$)<input name="preco" inputmode="decimal" value="${p?.preco != null ? Number(p.preco).toFixed(2).replace('.', ',') : ''}" placeholder="Ex.: 7,50"></label>
+      <p class="miudo">Vendido por:</p>
+      <div class="chips" id="p-un">${UNIDADES.map(u => `<button type="button" class="chip ${u === un ? 'sel' : ''}" data-un="${u}">${u}</button>`).join('')}</div>
+      <p class="miudo">Fica na aba:</p>
+      <div class="chips" id="p-cat">${E.cats.map(c => `<button type="button" class="chip ${c.id === cat ? 'sel' : ''}" style="--cor:${corCat(c.id)}" data-cat="${c.id}">${c.emoji} ${esc(c.nome)}</button>`).join('')}</div>
+      <button class="bt verde grande" type="submit">${p ? 'Salvar' : 'Adicionar produto'}</button>
+      ${p ? '<button type="button" class="bt claro largo vermelho" id="p-apagar">🗑 Apagar produto</button>' : ''}
+    </form>`);
+  const f = $('#form-prod');
+  f.querySelectorAll('[data-un]').forEach(b => b.onclick = () => { un = b.dataset.un; f.querySelectorAll('[data-un]').forEach(x => x.classList.toggle('sel', x === b)); });
+  f.querySelectorAll('[data-cat]').forEach(b => b.onclick = () => { cat = Number(b.dataset.cat); f.querySelectorAll('[data-cat]').forEach(x => x.classList.toggle('sel', x === b)); });
+  if (!p) setTimeout(() => f.nome.focus(), 50);
+  f.onsubmit = async e => {
+    e.preventDefault();
+    const nome = f.nome.value.trim(); if (!nome) return toast('Escreva o nome do produto.', 'erro');
+    const preco = f.preco.value.trim() ? numero(f.preco.value) : null;
+    if (f.preco.value.trim() && preco == null) return toast('Preço inválido. Ex.: 7,50', 'erro');
+    const dados = { nome, detalhe: f.detalhe.value.trim() || null, preco, unidade: un, categoria_id: cat };
+    if (!p) dados.ordem = E.produtos.filter(x => x.categoria_id === cat).length + 1;
+    try {
+      await db.salvarProduto(p ? { id: p.id, ...dados } : dados);
+      fecharModal(); await carregar(); E.pAba = cat; local('paba', cat); desenhar();
+      toast(p ? 'Produto atualizado ✅' : `"${nome}" adicionado ✅`, 'ok');
+    } catch (er) { console.error(er); toast('Não consegui salvar o produto.', 'erro'); }
+  };
+  const apagar = $('#p-apagar');
+  if (apagar) apagar.onclick = async () => {
+    if (!confirm(`Apagar "${p.nome}" da lista de produtos?`)) return;
+    try { await db.apagarProduto(p.id); fecharModal(); await carregar(); desenhar(); toast('Produto apagado'); }
+    catch (er) { console.error(er); toast('Não consegui apagar.', 'erro'); }
+  };
 }
 function irPara(tela) {
   if (tela === 'novo' && E.form && E.form.id) E.form = null; // estava editando: "Novo pedido" começa em branco
@@ -487,11 +574,6 @@ Horário: seg a sáb 6h às 20h, dom 6h às 12h
 
 Prazo de encomenda: pelo menos 2 dias antes
 
-SALGADOS (cento): coxinha, risole, kibe, bolinha de queijo — R$
-BOLOS (kg): chocolate, ninho com morango, prestígio — R$
-DOCES (cento): brigadeiro, beijinho — R$
-Pudim inteiro: R$
-
 Entrega: só no bairro X, taxa R$ ; ou retirada na loja
 Sinal: 50% no Pix (chave: ) para confirmar encomendas acima de R$ `;
 async function blocoAtendente() {
@@ -509,7 +591,7 @@ async function blocoAtendente() {
     <form class="form" id="form-atendente" style="padding:0">
       <label>Tudo o que o atendente precisa saber
         <textarea name="informacoes" rows="12" placeholder="${esc(EXEMPLO_INFO)}">${esc(cfg.informacoes || '')}</textarea></label>
-      <p class="miudo">Cardápio, preços, sabores, horários, endereço, prazo de encomenda, entrega e Pix. Ele só responde o que estiver aqui; o resto ele passa para a equipe.</p>
+      <p class="miudo">Horários, endereço, prazo de encomenda, entrega, Pix e regras de venda. Os produtos e preços ficam na tela 🧺 Produtos (o atendente lê de lá, inclusive o que acabou). O que não estiver escrito, ele passa para a equipe.</p>
       <label>Quando alguém da equipe responder pelo celular, o atendente fica quieto naquela conversa por (horas)
         <input name="horas_pausa" type="number" min="1" max="72" value="${Number(cfg.horas_pausa) || 4}"></label>
       <button class="bt verde largo" type="submit">💾 Salvar informações</button>
@@ -580,7 +662,11 @@ function modalAba(cat) {
     try {
       await db.salvarCategoria(cat ? { id: cat.id, nome, emoji: escolhido } : { nome, emoji: escolhido, ordem: E.cats.length });
       fecharModal(); await carregar();
-      if (!cat) { const nova = E.cats.find(c => c.nome === nome); if (nova && E.tela === 'pedidos') E.aba = nova.id; }
+      if (!cat) {
+        const nova = E.cats.find(c => c.nome === nome);
+        if (nova && E.tela === 'pedidos') E.aba = nova.id;
+        if (nova && E.tela === 'produtos') { E.pAba = nova.id; local('paba', nova.id); }
+      }
       toast(cat ? 'Aba atualizada ✅' : `Aba "${nome}" criada ✅`, 'ok'); desenhar();
     } catch (er) { console.error(er); toast('Não consegui salvar a aba.', 'erro'); }
   };
@@ -623,6 +709,23 @@ async function acao(el) {
       if (!confirm(`Apagar a aba "${cat.nome}"?${abertos ? `\n\nAtenção: ${abertos} pedido(s) ainda têm itens dessa aba por fazer. Eles continuam aparecendo na aba "Todos".` : ''}`)) return;
       await tentar(() => db.arquivarCategoria(id), 'Aba apagada'); break;
     }
+    // produtos
+    case 'p-aba': E.pAba = Number(el.dataset.aba); local('paba', E.pAba); desenhar(); break;
+    case 'p-tem': {
+      const p = E.produtos.find(x => x.id === id), v = el.dataset.v === '1';
+      if (!p || p.disponivel === v) break;
+      p.disponivel = v; desenhar(); // muda na hora na tela; depois grava
+      try { await db.disponibilidade([id], v); toast(v ? `${p.nome}: tem ✅` : `${p.nome}: acabou ❌`, v ? 'ok' : ''); }
+      catch (e) { console.error(e); p.disponivel = !v; desenhar(); toast('Não deu certo. Confira a internet.', 'erro'); }
+      break;
+    }
+    case 'p-tudo-tem': {
+      const ids = E.produtos.filter(p => p.categoria_id === E.pAba && !p.disponivel).map(p => p.id);
+      if (ids.length) await tentar(() => db.disponibilidade(ids, true), 'Tudo disponível de novo ✅');
+      break;
+    }
+    case 'p-novo': modalProduto(null); break;
+    case 'p-editar': modalProduto(E.produtos.find(x => x.id === id)); break;
     case 'ligar-notif': await ligarNotif(); break;
     case 'desligar-notif': await desligarNotif(); break;
     case 'teste-notif': await testeNotif(); break;
