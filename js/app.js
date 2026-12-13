@@ -5,7 +5,7 @@
 const CFG = window.PADARIA_CONFIG || {};
 const NUVEM = !!(CFG.SUPABASE_URL && CFG.SUPABASE_ANON_KEY && window.supabase);
 const sb = NUVEM ? window.supabase.createClient(CFG.SUPABASE_URL, CFG.SUPABASE_ANON_KEY) : null;
-const VERSAO = '1.1';
+const VERSAO = '1.2';
 
 // ---------------- utilidades ----------------
 const $ = (s, el = document) => el.querySelector(s);
@@ -155,16 +155,34 @@ function toast(msg, tipo = '') {
   const t = $('#toast'); t.textContent = msg; t.className = tipo; t.hidden = false;
   clearTimeout(toast.t); toast.t = setTimeout(() => { t.hidden = true; }, 3500);
 }
-function bip() {
+// Som de alarme de pedido novo: alto e com pelo menos 3 segundos.
+let somCtx;
+function audio() {
+  if (!somCtx) somCtx = new (window.AudioContext || window.webkitAudioContext)();
+  if (somCtx.state === 'suspended') somCtx.resume();
+  return somCtx;
+}
+// o celular só libera som depois do primeiro toque na tela: já deixa o som pronto nesse momento
+document.addEventListener('pointerdown', () => { try { audio(); } catch (e) { } }, { once: true });
+function bip(segundos = 3.6) {
   try {
-    const a = new (window.AudioContext || window.webkitAudioContext)();
-    [0, 0.28, 0.56].forEach(t => {
-      const o = a.createOscillator(), g = a.createGain(); o.frequency.value = 988; o.connect(g); g.connect(a.destination);
-      g.gain.setValueAtTime(0.35, a.currentTime + t); g.gain.exponentialRampToValueAtTime(0.001, a.currentTime + t + 0.22);
-      o.start(a.currentTime + t); o.stop(a.currentTime + t + 0.24);
-    });
+    const a = audio(), t0 = a.currentTime + 0.05;
+    // compressor: deixa o som o mais alto possível sem estourar
+    const comp = a.createDynamicsCompressor();
+    comp.threshold.value = -12; comp.knee.value = 0; comp.ratio.value = 20; comp.attack.value = 0.002; comp.release.value = 0.05;
+    comp.connect(a.destination);
+    // duas notas agudas alternando (tipo alarme), som bem audível na cozinha
+    const passo = 0.18, n = Math.ceil(segundos / passo);
+    for (let i = 0; i < n; i++) {
+      const t = t0 + i * passo, o = a.createOscillator(), g = a.createGain();
+      o.type = 'square'; o.frequency.value = i % 2 ? 1568 : 1175;
+      o.connect(g); g.connect(comp);
+      g.gain.setValueAtTime(0.0001, t); g.gain.linearRampToValueAtTime(1, t + 0.01);
+      g.gain.setValueAtTime(1, t + passo - 0.03); g.gain.linearRampToValueAtTime(0.0001, t + passo - 0.005);
+      o.start(t); o.stop(t + passo);
+    }
   } catch (e) { }
-  if (navigator.vibrate) navigator.vibrate([250, 120, 250]);
+  if (navigator.vibrate) navigator.vibrate([500, 150, 500, 150, 500, 150, 500, 150, 500]);
 }
 async function avisarNovo(novos) {
   if (!local('notif')) return;

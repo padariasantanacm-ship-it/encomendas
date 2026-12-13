@@ -1,6 +1,6 @@
 // Service worker: deixa instalar como app e recebe os avisos (push) de pedido novo.
 // Ao publicar uma versão nova, aumente o número abaixo para os celulares baixarem os arquivos novos.
-const VERSAO = 'encomendas-v2';
+const VERSAO = 'encomendas-v3';
 const ARQUIVOS = ['./', 'index.html', 'css/app.css', 'js/config.js', 'js/app.js', 'manifest.json', 'icones/icone-192.png', 'icones/icone-512.png'];
 
 self.addEventListener('install', e => e.waitUntil(caches.open(VERSAO).then(c => c.addAll(ARQUIVOS)).then(() => self.skipWaiting())));
@@ -21,7 +21,7 @@ self.addEventListener('push', e => {
   let d = {};
   try { d = e.data ? e.data.json() : {}; } catch (err) { d = { corpo: e.data && e.data.text() }; }
   e.waitUntil(self.registration.showNotification(d.titulo || 'Novo pedido', {
-    body: d.corpo || '', tag: d.tag, renotify: true, requireInteraction: true, vibrate: [300, 100, 300, 100, 300],
+    body: d.corpo || '', tag: d.tag, renotify: true, requireInteraction: true, silent: false, vibrate: [500, 150, 500, 150, 500, 150, 500, 150, 500],
     icon: 'icones/icone-192.png', badge: 'icones/icone-192.png', data: { url: './index.html' }
   }));
 });
