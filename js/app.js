@@ -71,6 +71,7 @@ const dbLocal = {
   async salvarAtendente(c) { local('atendente', { ...(await this.atendente()), ...c }); },
   async pausadas() { return []; }, async reativar() { },
   async produtos() { return this._ler().produtos || []; },
+  async relatorio(de, ate) { const d = this._ler(); return d.pedidos.filter(p => p.entrega_data >= de && p.entrega_data <= ate).map(p => ({ ...p, itens: d.itens.filter(i => i.pedido_id === p.id) })); },
   async salvarProduto(p) {
     const d = this._ler(); d.produtos = d.produtos || []; d.seqProd = d.seqProd || 1;
     if (p.id) Object.assign(d.produtos.find(x => x.id === p.id), p);
@@ -124,6 +125,7 @@ const dbNuvem = {
   async pausadas() { return ok(await sb.from('wa_conversas').select('*').gt('pausado_ate', new Date().toISOString()).order('atualizado', { ascending: false })); },
   async reativar(tel) { ok(await sb.from('wa_conversas').update({ pausado_ate: null, motivo_pausa: null }).eq('telefone', tel)); },
   async produtos() { return ok(await sb.from('produtos').select('*').order('ordem').order('id')); },
+  async relatorio(de, ate) { return ok(await sb.from('pedidos').select('*, itens:itens_pedido(*)').gte('entrega_data', de).lte('entrega_data', ate).order('entrega_data').limit(5000)); },
   async salvarProduto(p) { const { id, ...r } = p; ok(await (id ? sb.from('produtos').update(r).eq('id', id) : sb.from('produtos').insert(r))); },
   async apagarProduto(id) { ok(await sb.from('produtos').delete().eq('id', id)); },
   async disponibilidade(ids, disponivel) { ok(await sb.from('produtos').update({ disponivel }).in('id', ids)); },
@@ -133,7 +135,7 @@ const db = NUVEM ? dbNuvem : dbLocal;
 // ---------------- estado ----------------
 const E = {
   todasCats: [], cats: [], pedidos: [], produtos: [], offline: false,
-  tela: local('tela') || 'pedidos', aba: local('aba') ?? 'todos', filtro: 'afazer', pAba: local('paba'), pGrupo: '',
+  tela: local('tela') || 'pedidos', aba: local('aba') ?? 'todos', filtro: 'afazer', pAba: local('paba'), pGrupo: '', rPer: 'hoje',
   form: null, conhecidos: null, meus: new Set(), modalPedido: null,
 };
 const catPorId = id => E.todasCats.find(c => c.id === id) || { nome: 'Sem aba', emoji: '❔' };
@@ -158,7 +160,7 @@ function recarregarDepois() {
   clearTimeout(tempo);
   tempo = setTimeout(async () => {
     await carregar();
-    if (E.tela === 'pedidos' || E.tela === 'produtos') desenhar();
+    if (E.tela === 'pedidos' || E.tela === 'produtos' || E.tela === 'relatorio') desenhar();
     if (E.modalPedido) abrirPedido(E.modalPedido, true);
   }, 300);
 }
@@ -229,10 +231,11 @@ function desenhar() {
       <button data-tela="novo" class="${E.tela === 'novo' ? 'ativo' : ''}"><b>➕</b><span>Novo pedido</span></button>
       <button data-tela="pedidos" class="${E.tela === 'pedidos' ? 'ativo' : ''}"><b>📋</b><span>Pedidos</span></button>
       <button data-tela="produtos" class="${E.tela === 'produtos' ? 'ativo' : ''}"><b>🧺</b><span>Produtos</span></button>
+      <button data-tela="relatorio" class="${E.tela === 'relatorio' ? 'ativo' : ''}"><b>📊</b><span>Relatório</span></button>
       <button data-tela="ajustes" class="${E.tela === 'ajustes' ? 'ativo' : ''}"><b>⚙️</b><span>Ajustes</span></button>
     </nav>`;
   const c = $('#conteudo');
-  if (E.tela === 'novo') telaForm(c); else if (E.tela === 'ajustes') telaAjustes(c); else if (E.tela === 'produtos') telaProdutos(c); else telaPedidos(c);
+  if (E.tela === 'novo') telaForm(c); else if (E.tela === 'ajustes') telaAjustes(c); else if (E.tela === 'produtos') telaProdutos(c); else if (E.tela === 'relatorio') telaRelatorio(c); else telaPedidos(c);
 }
 
 // ----- Produtos (o que a padaria vende, com preço e "tem / acabou") -----
@@ -558,6 +561,96 @@ function estadoNotif() {
   if (local('notif') && Notification.permission === 'granted') return { txt: '✅ Ligadas: este celular avisa quando chega pedido novo.', ligado: true, pode: true };
   return { txt: '🔕 Desligadas neste celular.', pode: true };
 }
+// ---------------- relatório (pela data de entrega) ----------------
+const PERIODOS = { hoje: 'Hoje', ontem: 'Ontem', semana: '7 dias', mes: 'Este mês', passado: 'Mês passado' };
+function periodo(chave) {
+  const d = new Date(), ano = d.getFullYear(), mes = d.getMonth();
+  const iso = x => `${x.getFullYear()}-${pad(x.getMonth() + 1)}-${pad(x.getDate())}`;
+  if (chave === 'ontem') return [hojeISO(-1), hojeISO(-1)];
+  if (chave === 'semana') return [hojeISO(-6), hojeISO()];
+  if (chave === 'mes') return [iso(new Date(ano, mes, 1)), iso(new Date(ano, mes + 1, 0))];
+  if (chave === 'passado') return [iso(new Date(ano, mes - 1, 1)), iso(new Date(ano, mes, 0))];
+  return [hojeISO(), hojeISO()];
+}
+function resumoRelatorio(peds) {
+  const validos = peds.filter(p => p.status !== 'cancelado');
+  const soma = (l, k) => l.reduce((t, p) => t + (Number(p[k]) || 0), 0);
+  const r = {
+    total: validos.length, entregues: validos.filter(p => p.status === 'entregue').length,
+    abertos: validos.filter(p => p.status === 'aberto').length, cancelados: peds.length - validos.length,
+    vendido: soma(validos, 'valor_total'), recebido: soma(validos, 'valor_pago'),
+    whatsapp: validos.filter(p => p.origem === 'whatsapp').length, entrega: validos.filter(p => p.tipo_entrega === 'entrega').length,
+    porAba: [], clientes: [],
+  };
+  r.aReceber = Math.max(0, validos.reduce((t, p) => t + Math.max(0, (Number(p.valor_total) || 0) - (Number(p.valor_pago) || 0)), 0));
+  // o que mais saiu: soma as quantidades por produto, separado por aba
+  const abas = new Map();
+  for (const p of validos) for (const i of p.itens || []) {
+    const aba = abas.get(i.categoria_id) || new Map(); abas.set(i.categoria_id, aba);
+    const nome = String(i.descricao || '').trim(), chave = nome.toLowerCase();
+    const it = aba.get(chave) || { nome, qtd: 0, semNumero: 0, pedidos: new Set() }; aba.set(chave, it);
+    const q = numero(i.quantidade); if (q != null && q > 0) it.qtd += q; else it.semNumero++;
+    it.pedidos.add(p.id);
+  }
+  r.porAba = [...abas].map(([id, m]) => ({ cat: catPorId(id), id, itens: [...m.values()].sort((a, b) => b.qtd - a.qtd || b.pedidos.size - a.pedidos.size) }))
+    .sort((a, b) => (E.todasCats.findIndex(c => c.id === a.id)) - (E.todasCats.findIndex(c => c.id === b.id)));
+  const cli = new Map();
+  for (const p of validos) { const k = p.cliente.trim().toLowerCase(); const c = cli.get(k) || { nome: p.cliente.trim(), n: 0, valor: 0 }; c.n++; c.valor += Number(p.valor_total) || 0; cli.set(k, c); }
+  r.clientes = [...cli.values()].sort((a, b) => b.n - a.n || b.valor - a.valor).slice(0, 5);
+  return r;
+}
+const qtdTexto = it => `${it.qtd ? it.qtd.toLocaleString("pt-BR") + " " : ""}${it.nome}`;
+async function telaRelatorio(c) {
+  const chave = E.rPer, [de, ate] = periodo(chave);
+  const titulo = de === ate ? rotuloData(de) : `${dataCurta(de)} a ${dataCurta(ate)}`;
+  c.innerHTML = `
+    <div class="chips r-pers">${Object.entries(PERIODOS).map(([k, v]) => `<button class="chip ${k === chave ? 'sel' : ''}" data-acao="r-per" data-p="${k}">${v}</button>`).join('')}</div>
+    <p class="r-titulo">📅 ${esc(titulo)} <small>· pela data de entrega</small></p>
+    <div id="r-corpo"><p class="vazio">Carregando…</p></div>`;
+  let peds;
+  try { peds = await db.relatorio(de, ate); } catch (e) { console.error(e); $('#r-corpo', c).innerHTML = '<p class="vazio">Não consegui carregar o relatório. Confira a internet e tente de novo.</p>'; return; }
+  if (E.tela !== 'relatorio' || E.rPer !== chave || !document.body.contains(c)) return; // trocou de tela/período enquanto carregava
+  const r = resumoRelatorio(peds); E.rUltimo = { r, titulo };
+  const corpo = $('#r-corpo', c);
+  if (!peds.length) { corpo.innerHTML = '<p class="vazio">Nenhum pedido neste período.</p>'; return; }
+  corpo.innerHTML = `
+    <div class="r-cards">
+      <div class="r-card"><b>${r.total}</b><span>pedido${r.total === 1 ? '' : 's'}</span></div>
+      <div class="r-card verde"><b>${r.entregues}</b><span>entregue${r.entregues === 1 ? '' : 's'}</span></div>
+      <div class="r-card laranja"><b>${r.abertos}</b><span>em aberto</span></div>
+      <div class="r-card vermelho"><b>${r.cancelados}</b><span>cancelado${r.cancelados === 1 ? '' : 's'}</span></div>
+    </div>
+    <div class="r-bloco">
+      <h3>💰 Dinheiro</h3>
+      <div class="r-linha"><span>Total dos pedidos</span><b>${brl(r.vendido)}</b></div>
+      <div class="r-linha"><span>Já recebido</span><b class="verde-txt">${brl(r.recebido)}</b></div>
+      <div class="r-linha"><span>Falta receber</span><b class="${r.aReceber ? 'vermelho' : ''}">${brl(r.aReceber)}</b></div>
+      <p class="miudo">Só conta os pedidos em que o valor foi anotado.</p>
+    </div>
+    <div class="r-bloco">
+      <h3>📥 De onde vieram</h3>
+      <div class="r-linha"><span>🏪 Balcão</span><b>${r.total - r.whatsapp}</b></div>
+      <div class="r-linha"><span>💬 WhatsApp</span><b>${r.whatsapp}</b></div>
+      <div class="r-linha"><span>🛍️ Retirada / 🛵 Entrega</span><b>${r.total - r.entrega} / ${r.entrega}</b></div>
+    </div>
+    <div class="r-bloco">
+      <h3>🏆 O que mais saiu</h3>
+      ${r.porAba.map(a => `<h4 style="color:${corCat(a.id)}">${a.cat.emoji} ${esc(a.cat.nome)}</h4>
+        ${a.itens.map(it => `<div class="r-linha"><span>${esc(qtdTexto(it))}</span><small>${it.pedidos.size} pedido${it.pedidos.size === 1 ? '' : 's'}</small></div>`).join('')}`).join('') || '<p class="miudo">Nenhum item.</p>'}
+    </div>
+    <div class="r-bloco">
+      <h3>⭐ Clientes que mais pediram</h3>
+      ${r.clientes.map((k, n) => `<div class="r-linha"><span>${n + 1}. ${esc(k.nome)}</span><b>${k.n} pedido${k.n === 1 ? '' : 's'}${k.valor ? ` · ${brl(k.valor)}` : ''}</b></div>`).join('')}
+    </div>
+    <button class="bt claro largo" data-acao="r-enviar">📤 Enviar resumo (WhatsApp)</button>`;
+}
+function textoRelatorio() {
+  const { r, titulo } = E.rUltimo || {}; if (!r) return '';
+  const l = [`📊 *Relatório da padaria* — ${titulo}`, '', `Pedidos: ${r.total} (entregues ${r.entregues}, em aberto ${r.abertos}, cancelados ${r.cancelados})`,
+    `Total: ${brl(r.vendido)} · Recebido: ${brl(r.recebido)} · Falta: ${brl(r.aReceber)}`, `Balcão: ${r.total - r.whatsapp} · WhatsApp: ${r.whatsapp}`, '', '*O que mais saiu*'];
+  for (const a of r.porAba) { l.push(`${a.cat.emoji} ${a.cat.nome}`); a.itens.forEach(it => l.push(`  • ${qtdTexto(it)}`)); }
+  return l.join('\n');
+}
 function telaAjustes(c) {
   const n = estadoNotif();
   c.innerHTML = `
@@ -734,6 +827,13 @@ async function acao(el) {
     // produtos
     case 'p-aba': E.pAba = Number(el.dataset.aba); E.pGrupo = ''; local('paba', E.pAba); desenhar(); break;
     case 'p-grupo': E.pGrupo = el.dataset.g; desenhar(); break;
+    case 'r-per': E.rPer = el.dataset.p; desenhar(); break;
+    case 'r-enviar': {
+      const t = textoRelatorio(); if (!t) break;
+      if (navigator.share) navigator.share({ text: t }).catch(() => {});
+      else { location.href = 'https://wa.me/?text=' + encodeURIComponent(t); }
+      break;
+    }
     case 'p-tem': {
       const p = E.produtos.find(x => x.id === id), v = el.dataset.v === '1';
       if (!p || p.disponivel === v) break;
