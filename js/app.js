@@ -808,7 +808,20 @@ function perguntarPapel() {
   $('#papel-balcao').onclick = () => { fecharModal(); E.tela = 'novo'; desenhar(); };
 }
 let ouvindo = false;
+// No site publicado o app SEMPRE deve estar ligado ao banco. Se a configuração ou a biblioteca não
+// carregarem (internet ruim, falha na publicação), avisa e tenta de novo, em vez de abrir vazio em
+// "modo de teste" (pedidos feitos assim ficariam só no celular e se perderiam).
+function semConexao() {
+  document.body.innerHTML = `<div style="min-height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:16px;padding:24px;text-align:center;font-family:system-ui,sans-serif;background:#fbf5ee;color:#3b2a1a">
+    <div style="font-size:56px">🥐</div>
+    <h2 style="margin:0">Não consegui carregar o app</h2>
+    <p style="margin:0;max-width:300px">Confira se o celular está com internet e toque no botão. Seus pedidos estão guardados, nada foi perdido.</p>
+    <button onclick="location.reload()" style="font-size:18px;font-weight:700;padding:14px 28px;border:0;border-radius:14px;background:#e07b16;color:#fff">Tentar de novo</button>
+  </div>`;
+  setTimeout(() => location.reload(), 15000);
+}
 async function iniciar() {
+  if (!NUVEM && location.hostname.endsWith('github.io')) return semConexao();
   if (NUVEM && !(await db.sessao())) return telaLogin();
   await carregar(true);
   if (!ouvindo) {
