@@ -5,7 +5,7 @@
 const CFG = window.PADARIA_CONFIG || {};
 const NUVEM = !!(CFG.SUPABASE_URL && CFG.SUPABASE_ANON_KEY && window.supabase);
 const sb = NUVEM ? window.supabase.createClient(CFG.SUPABASE_URL, CFG.SUPABASE_ANON_KEY) : null;
-const VERSAO = '1.0';
+const VERSAO = '1.1';
 
 // ---------------- utilidades ----------------
 const $ = (s, el = document) => el.querySelector(s);
@@ -67,6 +67,9 @@ const dbLocal = {
   async excluirPedido(id) { const d = this._ler(); d.pedidos = d.pedidos.filter(p => p.id !== id); d.itens = d.itens.filter(i => i.pedido_id !== id); this._gravar(d); },
   ouvir(cb) { addEventListener('storage', e => { if (e.key === 'pad_banco') cb(); }); },
   async salvarAparelho() { }, async removerAparelho() { }, async notificar() { },
+  async atendente() { return local('atendente') || { ligado: false, informacoes: '', horas_pausa: 4 }; },
+  async salvarAtendente(c) { local('atendente', { ...(await this.atendente()), ...c }); },
+  async pausadas() { return []; }, async reativar() { },
 };
 
 // ---------------- banco: nuvem (Supabase) ----------------
@@ -107,6 +110,10 @@ const dbNuvem = {
     try { await sb.functions.invoke('notificar-pedido', { body: { pedido_id, tipo, endpoint_origem: await meuEndpoint() } }); }
     catch (e) { console.warn('aviso não enviado', e); }
   },
+  async atendente() { return ok(await sb.from('atendente_config').select('*').eq('id', 1).maybeSingle()); },
+  async salvarAtendente(c) { ok(await sb.from('atendente_config').update({ ...c, updated_at: new Date().toISOString() }).eq('id', 1)); },
+  async pausadas() { return ok(await sb.from('wa_conversas').select('*').gt('pausado_ate', new Date().toISOString()).order('atualizado', { ascending: false })); },
+  async reativar(tel) { ok(await sb.from('wa_conversas').update({ pausado_ate: null, motivo_pausa: null }).eq('telefone', tel)); },
 };
 const db = NUVEM ? dbNuvem : dbLocal;
 
@@ -262,7 +269,7 @@ function cartao(p, itens) {
   const selo = p.status === 'cancelado' ? '<b class="vermelho">CANCELADO</b>' : p.status === 'entregue' ? '<b class="verde-txt">✔ Entregue</b>' : '';
   return `<article class="cartao ${atrasado ? 'atrasado' : ''} st-${p.status}" data-acao="abrir" data-id="${p.id}">
     <div class="c-topo"><span class="num">#${p.id}</span><b class="cli">${esc(p.cliente)}</b><span class="hora">${hora(p.entrega_hora) || '—'}</span></div>
-    <div class="c-sub">${p.tipo_entrega === 'entrega' ? '🛵 Entrega' : '🛍️ Retirada'} ${selo}</div>
+    <div class="c-sub">${p.tipo_entrega === 'entrega' ? '🛵 Entrega' : '🛍️ Retirada'}${p.origem === 'whatsapp' ? ' · <b class="wpp">💬 WhatsApp</b>' : ''} ${selo}</div>
     <ul class="c-itens">${itens.map(i => `<li>
       <span class="ponto st-${i.status}"></span>
       ${E.aba === 'todos' ? `<span class="cat-mini" title="${esc(catPorId(i.categoria_id).nome)}">${catPorId(i.categoria_id).emoji}</span>` : ''}
@@ -435,6 +442,10 @@ function telaAjustes(c) {
         : `<button class="bt laranja largo" data-acao="ligar-notif">Ligar avisos neste celular</button>`) : ''}
       <p class="miudo">Ligue no celular da produção. O celular que anota os pedidos não recebe aviso do próprio pedido.</p>
     </section>
+    <section class="bloco" id="bloco-atendente">
+      <h3>🤖 Atendente do WhatsApp</h3>
+      <p class="miudo">Carregando…</p>
+    </section>
     <section class="bloco">
       <h3>🗂️ Abas</h3>
       <ul class="lista-abas">${E.cats.map((cat, i) => `<li style="--cor:${corCat(cat.id)}">
@@ -451,6 +462,57 @@ function telaAjustes(c) {
       <p class="miudo">Para instalar como app: Android → menu ⋮ → "Instalar app" ou "Adicionar à tela inicial". iPhone → Safari → Compartilhar → "Adicionar à Tela de Início".</p>
       <p class="miudo">Versão ${VERSAO}</p>
     </section>`;
+  blocoAtendente();
+}
+const EXEMPLO_INFO = `Nome da padaria:
+Endereço:
+Horário: seg a sáb 6h às 20h, dom 6h às 12h
+
+Prazo de encomenda: pelo menos 2 dias antes
+
+SALGADOS (cento): coxinha, risole, kibe, bolinha de queijo — R$
+BOLOS (kg): chocolate, ninho com morango, prestígio — R$
+DOCES (cento): brigadeiro, beijinho — R$
+Pudim inteiro: R$
+
+Entrega: só no bairro X, taxa R$ ; ou retirada na loja
+Sinal: 50% no Pix (chave: ) para confirmar encomendas acima de R$ `;
+async function blocoAtendente() {
+  const el = $('#bloco-atendente'); if (!el) return;
+  let cfg, pausadas = [];
+  try { [cfg, pausadas] = await Promise.all([db.atendente(), db.pausadas()]); }
+  catch (e) { console.error(e); el.innerHTML = '<h3>🤖 Atendente do WhatsApp</h3><p class="miudo">Não consegui carregar agora.</p>'; return; }
+  if (!cfg) { el.innerHTML = '<h3>🤖 Atendente do WhatsApp</h3><p class="miudo">O atendente ainda não foi instalado no banco.</p>'; return; }
+  el.innerHTML = `
+    <h3>🤖 Atendente do WhatsApp</h3>
+    <div class="seg">
+      <button type="button" class="${cfg.ligado ? 'sel' : ''}" data-at-ligado="1">✅ Ligado</button>
+      <button type="button" class="${cfg.ligado ? '' : 'sel'}" data-at-ligado="0">⏸️ Desligado</button>
+    </div>
+    <form class="form" id="form-atendente" style="padding:0">
+      <label>Tudo o que o atendente precisa saber
+        <textarea name="informacoes" rows="12" placeholder="${esc(EXEMPLO_INFO)}">${esc(cfg.informacoes || '')}</textarea></label>
+      <p class="miudo">Cardápio, preços, sabores, horários, endereço, prazo de encomenda, entrega e Pix. Ele só responde o que estiver aqui; o resto ele passa para a equipe.</p>
+      <label>Quando alguém da equipe responder pelo celular, o atendente fica quieto naquela conversa por (horas)
+        <input name="horas_pausa" type="number" min="1" max="72" value="${Number(cfg.horas_pausa) || 4}"></label>
+      <button class="bt verde largo" type="submit">💾 Salvar informações</button>
+    </form>
+    ${pausadas.length ? `<h3>Conversas com a equipe</h3><ul class="lista-abas">${pausadas.map(c => `<li style="--cor:#25d366">
+      <span class="nome">${esc(c.nome || '+' + c.telefone)}<br><small class="miudo">${esc(c.motivo_pausa || '')}</small></span>
+      <button data-at-reativar="${esc(c.telefone)}" title="Devolver para o atendente" style="width:auto;padding:0 10px">🤖 Devolver</button></li>`).join('')}</ul>` : ''}`;
+  el.querySelectorAll('[data-at-ligado]').forEach(b => b.onclick = async () => {
+    try { await db.salvarAtendente({ ligado: b.dataset.atLigado === '1' }); toast(b.dataset.atLigado === '1' ? 'Atendente ligado 🤖' : 'Atendente desligado', 'ok'); blocoAtendente(); }
+    catch (e) { toast('Não consegui salvar.', 'erro'); }
+  });
+  el.querySelectorAll('[data-at-reativar]').forEach(b => b.onclick = async () => {
+    try { await db.reativar(b.dataset.atReativar); toast('O atendente volta a responder essa conversa.', 'ok'); blocoAtendente(); }
+    catch (e) { toast('Não consegui salvar.', 'erro'); }
+  });
+  $('#form-atendente').onsubmit = async e => {
+    e.preventDefault(); const f = e.target;
+    try { await db.salvarAtendente({ informacoes: f.informacoes.value, horas_pausa: Math.min(72, Math.max(1, Number(f.horas_pausa.value) || 4)) }); toast('Informações salvas ✅', 'ok'); }
+    catch (er) { toast('Não consegui salvar.', 'erro'); }
+  };
 }
 const b64u8 = s => { const r = atob((s + '='.repeat((4 - s.length % 4) % 4)).replace(/-/g, '+').replace(/_/g, '/')); return Uint8Array.from(r, ch => ch.charCodeAt(0)); };
 async function meuEndpoint() {
